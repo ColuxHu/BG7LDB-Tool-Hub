@@ -1,6 +1,9 @@
 import { convertHanText } from "./han-conversion.js";
+import { createConstructionIndex, findConstructions, resolveConstruction } from "./character-construction.js";
+import { formatNote, formatTelegram, operations, splitTelegram } from "./telegram-notes.js";
 
 const DATA_PATH = "data/telegraph_compat_db.supplemented.json";
+const CONSTRUCTION_PATH = "data/character-structures.json";
 const CORPORA_MANIFEST_PATH = "corpora/manifest.json";
 const CANVAS_SERIF_FALLBACK = '"Noto Serif SC", "Songti SC", SimSun, serif';
 
@@ -67,6 +70,15 @@ const state = {
   corpusDocuments: [],
   selectedCorpusByMode: { encode: "", decode: "" },
   refreshVersion: 0,
+  constructionIndex: null,
+  constructionLoad: null,
+  constructionCache: new Map(),
+  encodeChoices: new Map(),
+  decodeChoices: new Map(),
+  addressByMode: { encode: "", decode: "" },
+  decodeRemarks: "",
+  paperRemarks: [],
+  completeTelegram: "",
 };
 
 const els = {
@@ -98,6 +110,13 @@ const els = {
   quickJumps: document.querySelector("#quickJumps"),
   telegramPaper: document.querySelector("#telegramPaper"),
   pasteClipboard: document.querySelector("#pasteClipboard"),
+  ...Object.fromEntries([
+    "addressText", "constructionFormatField", "constructionFormat", "constructionNoteField",
+    "constructionNotes", "constructionOutput", "copyComplete", "copyNotes", "paperRemarks",
+    "constructionDialog", "constructionForm", "constructionTitle", "constructionChoices",
+    "manualConstruction", "constructionBase", "constructionSteps", "constructionError",
+    "addConstructionStep", "saveConstruction", "closeConstruction",
+  ].map((id) => [id, document.getElementById(id)])),
 };
 
 function todayLabel() {
@@ -383,6 +402,7 @@ async function loadSelectedCorpus() {
   try {
     const text = await fetchRuntimeText(corpusPath(fileName));
     els.sourceText.value = text;
+    clearConstructionChoices("text");
     refresh();
     els.summary.textContent = `已载入测试文档：${documentInfo?.title || fileName}`;
   } catch (error) {
@@ -593,6 +613,79 @@ function encodeText(text) {
   });
 }
 
+function getConstructionFields() {
+  return strategies[els.strategy.value] || strategies["taiwan-first"];
+}
+
+async function loadConstructionIndex() {
+  if (!state.constructionLoad) {
+    state.constructionLoad = fetchRuntimeJson(CONSTRUCTION_PATH)
+      .then((data) => {
+        state.constructionCache.clear();
+        state.constructionIndex = createConstructionIndex(data, state.db.forward);
+      })
+      .catch((error) => {
+        state.constructionLoad = null;
+        throw error;
+      });
+  }
+  await state.constructionLoad;
+}
+
+function getConstructions(char) {
+  const key = els.strategy.value + char;
+  if (!state.constructionCache.has(key)) {
+    state.constructionCache.set(key, findConstructions(char, state.db, getConstructionFields(), state.constructionIndex));
+  }
+  return state.constructionCache.get(key);
+}
+
+function manualNote({ base, steps }) {
+  const codeFor = (char) => {
+    const { code } = pickCode(state.db.forward[char], els.strategy.value);
+    if (!/^\p{Unified_Ideograph}$/u.test(char) || !code) throw new Error(`当前码表中查不到汉字「${char || "空白"}」`);
+    return code;
+  };
+  return {
+    baseCode: codeFor(base),
+    steps: steps.map(({ operation, char }) => ({ operation, code: codeFor(char) })),
+  };
+}
+
+function assignConstructions(entries, section) {
+  let index = 0;
+  for (const entry of entries) {
+    if (entry.whitespace) continue;
+    index += 1;
+    if (!/^\p{Unified_Ideograph}$/u.test(entry.char)) continue;
+    entry.constructionKey = `${section}:${index}:${entry.char}`;
+    entry.section = section;
+    entry.index = index;
+    const selection = state.encodeChoices.get(entry.constructionKey);
+    let candidate;
+    if (selection?.manual) {
+      try {
+        candidate = manualNote(selection.manual);
+      } catch (error) {
+        entry.constructionError = error.message;
+      }
+    } else if (!selection?.plain && (selection || entry.missing)) {
+      entry.constructions = getConstructions(entry.char);
+      candidate = entry.constructions.find(({ key }) => key === selection?.key)
+        ?? (entry.missing ? entry.constructions[0] : undefined);
+    }
+    if (!candidate) continue;
+    entry.construction = { ...candidate, section, index, format: els.constructionFormat.value };
+    entry.code = candidate.baseCode;
+    entry.missing = false;
+    entry.note = "作字";
+    entry.noteField = "";
+    entry.field = getConstructionFields().find((field) =>
+      state.db.reverse[entry.code]?.some((match) => match.type === field)) ?? "";
+    entry.paperCodes = [{ code: entry.code, field: entry.field }];
+  }
+}
+
 function parseCodes(text) {
   return text.match(/\d{4}/g) || [];
 }
@@ -635,6 +728,18 @@ function getDecodedEntries(rows) {
   const entries = [];
 
   for (const row of rows) {
+    if (row.construction) {
+      entries.push({
+        char: row.construction.char || "□",
+        fallback: row.construction.char ? "" : `〔${row.construction.description}〕`,
+        code: row.code,
+        field: row.matches[0]?.type || "",
+        note: "作字",
+        emphasis,
+        properName,
+      });
+      continue;
+    }
     const match = row.matches[0];
     if (!match) {
       entries.push({ char: "\u25a1", code: row.code, field: "", note: "", emphasis, properName });
@@ -756,57 +861,166 @@ function renderPaperCode(entry) {
   `;
 }
 
-function renderEncode(entries) {
-  els.codeOutput.innerHTML = "";
+function renderEncode(entries, address, issue) {
   els.codeOutput.classList.remove("is-decoded");
-  els.reverseOutput.innerHTML = "";
-  els.reverseOutput.classList.remove("is-hidden");
+  els.reverseOutput.replaceChildren();
   const fragment = document.createDocumentFragment();
   const validEntries = entries.filter((entry) => entry.code);
-  const missingEntries = entries.filter((entry) => entry.missing);
+  const missingEntries = [...address, ...entries].filter((entry) => entry.missing);
+  const addressCodes = address.filter((entry) => entry.code).map((entry) => entry.code).join(" ");
+  const notes = [...address, ...entries].filter((entry) => entry.construction)
+    .map((entry) => formatNote(entry.construction));
 
   state.plainCodes = validEntries.map((entry) => entry.code).join(" ");
   state.plainText = entries.filter((entry) => !entry.whitespace).map((entry) => entry.char).join("");
-  els.codeOutput.textContent = state.plainCodes || "无可用电码";
+  els.codeOutput.textContent = state.plainCodes || (entries.length ? "无可用电码" : "等待输入");
 
-  for (const entry of entries) {
-    if (entry.whitespace) {
-      continue;
+  const hasAddress = address.some((entry) => !entry.whitespace);
+  for (const [section, list] of [["名址", address], ["电文", entries]]) {
+    if (hasAddress && list.some((entry) => !entry.whitespace)) {
+      const heading = document.createElement("div");
+      heading.className = "construction-group-heading";
+      heading.textContent = section;
+      fragment.append(heading);
     }
-    const chip = document.createElement("div");
-    chip.className = `code-chip${entry.note ? " variant" : ""}${entry.missing ? " missing" : ""}`;
-    chip.innerHTML = `
-      <span class="char">${entry.char}</span>
-      <span class="code ${codeClasses[entry.field] || ""}">${entry.code || "----"}</span>
-      <span class="note ${codeClasses[entry.noteField] || ""}">${entry.missing ? "未收录" : entry.note}</span>
-    `;
-    fragment.append(chip);
+    for (const entry of list) {
+      if (entry.whitespace) continue;
+      const chip = document.createElement("div");
+      chip.className = `code-chip${entry.note ? " variant" : ""}${entry.missing ? " missing" : ""}`;
+      chip.innerHTML = `
+        <span class="char">${escapeHtml(entry.char)}</span>
+        <span class="code ${codeClasses[entry.field] || ""}">${entry.code || "----"}</span>
+        <span class="note ${codeClasses[entry.noteField] || ""}">${entry.missing ? "未收录" : entry.note}</span>
+      `;
+      if (entry.constructionKey) {
+        const button = document.createElement("button");
+        button.type = "button";
+        const hasDetails = entry.missing || entry.construction;
+        button.className = hasDetails ? "construction-chip-button" : "char construction-trigger";
+        const label = entry.construction
+          ? entry.constructions?.length > 1 ? `字形方案 ${entry.constructions.length} 项` : "查看方案"
+          : "作字";
+        button.textContent = hasDetails ? label : entry.char;
+        button.setAttribute("aria-label", `${entry.char} · ${label}`);
+        button.title = label;
+        button.addEventListener("click", () => openConstruction(entry));
+        if (hasDetails) chip.append(button);
+        else chip.querySelector(".char").replaceWith(button);
+      }
+      fragment.append(chip);
+    }
   }
 
   els.reverseOutput.append(fragment);
   renderPaper(entries);
-  els.summary.textContent = `生成 ${validEntries.length} 组电码${missingEntries.length ? `，${missingEntries.length} 字未命中` : ""}`;
-  setGlobalAlert(
-    missingEntries.length
-      ? `有 ${missingEntries.length} 个字无法转换：${missingEntries.map((entry) => entry.char).join(" ")}`
-      : "",
-  );
+  renderConstructionOutput(addressCodes ? `名址：${addressCodes}` : "", notes);
+  els.copyNotes.hidden = !notes.length;
+  els.copyNotes.dataset.notes = notes.join("\n");
+  state.completeTelegram = (notes.length || addressCodes) && !missingEntries.length
+    ? formatTelegram(addressCodes, state.plainCodes, notes) : "";
+  els.copyComplete.hidden = !(notes.length || addressCodes);
+  els.copyComplete.disabled = !state.completeTelegram;
+  els.copyCodes.classList.toggle("primary", els.copyComplete.hidden);
+  setPaperRemarks([addressCodes && `名址：${addressCodes}`, notes.length && "作字备注", ...notes].filter(Boolean));
+  const missing = missingEntries.length ? `无法转换：${missingEntries.map((entry) => entry.char).join(" ")}` : "";
+  const failedManual = [...address, ...entries].find((entry) => entry.constructionError)?.constructionError;
+  const count = validEntries.length + address.filter((entry) => entry.code).length;
+  els.summary.textContent = count || missingEntries.length
+    ? `生成 ${count} 组电码${notes.length ? `，${notes.length} 处作字` : ""}` : "等待输入";
+  setGlobalAlert([issue, missing, failedManual, notes.length && missing && "补齐缺码字后可复制完整报文"].filter(Boolean).join("。"));
 }
 
-function renderDecode(rows) {
+function setPaperRemarks(lines) {
+  state.paperRemarks = lines;
+  els.paperRemarks.textContent = lines.join("\n");
+  els.paperRemarks.hidden = !lines.length;
+}
+
+function renderConstructionOutput(address, notes) {
+  els.constructionOutput.replaceChildren();
+  els.constructionOutput.hidden = !address && !notes.length;
+  if (address) {
+    const line = document.createElement("p");
+    line.textContent = address;
+    els.constructionOutput.append(line);
+  }
+  for (const note of notes) {
+    const line = document.createElement("div");
+    line.className = "construction-result";
+    const code = document.createElement("code");
+    code.textContent = typeof note === "string" ? note : note.raw;
+    line.append(code);
+    if (typeof note !== "string") {
+      const description = document.createElement("span");
+      description.textContent = note.message || (note.char ? note.description : `${note.description} · 待确认字形`);
+      line.append(description);
+      if (note.candidates.length > 1) {
+        const select = document.createElement("select");
+        select.setAttribute("aria-label", `${note.raw} 的译字候选`);
+        for (const char of note.candidates) select.add(new Option(char, char));
+        select.value = note.char;
+        select.addEventListener("change", () => {
+          state.decodeChoices.set(note.raw, select.value);
+          refresh();
+        });
+        line.append(select);
+      } else {
+        const result = note.char || note.structure;
+        if (result) {
+          const glyph = document.createElement("strong");
+          glyph.textContent = result;
+          line.append(glyph);
+        }
+      }
+    }
+    els.constructionOutput.append(line);
+  }
+}
+
+function decodeWithConstructions(telegram) {
+  const { text, address, notes } = telegram;
+  const sections = { text: decodeCodes(text), address: decodeCodes(address) };
+  const notesByTarget = new Map();
+  for (const note of notes) {
+    const target = `${note.section}:${note.index}`;
+    if (!notesByTarget.has(target)) notesByTarget.set(target, new Set());
+    notesByTarget.get(target).add(formatNote(note, "domestic"));
+  }
+  return {
+    ...sections,
+    notes: notes.map((note) => {
+      const target = `${note.section}:${note.index}`;
+      const row = sections[note.section][note.index - 1];
+      const hasSection = sections[note.section].length > 0;
+      const reply = resolveConstruction(note, state.db, getConstructionFields(), state.constructionIndex);
+      const selected = state.decodeChoices.get(note.raw);
+      const char = reply.candidates.includes(selected) ? selected : reply.candidates[0];
+      let message = "";
+      if (notesByTarget.get(target).size > 1) message = "同一字组有冲突的作字备注";
+      else if (hasSection && !row) message = "字组位置超出范围";
+      else if (row && row.code !== note.baseCode) message = `底字电码与该字组的 ${row.code} 不符`;
+      if (row && !message) row.construction = { char, description: reply.description };
+      return { ...reply, raw: note.raw, char, message: message ? `${message} · ${reply.description}` : "" };
+    }),
+  };
+}
+
+function renderDecode(rows, address, notes, issues) {
   els.codeOutput.innerHTML = "";
   els.codeOutput.classList.add("is-decoded");
   els.paperGrid.innerHTML = "";
   els.reverseOutput.innerHTML = "";
   els.reverseOutput.classList.remove("is-hidden");
   const fragment = document.createDocumentFragment();
-  const missingRows = rows.filter((row) => !row.matches.length);
+  const missingRows = [...address, ...rows].filter((row) => !row.matches.length && !row.construction);
   const decodedEntries = getDecodedEntries(rows);
 
   for (const row of rows) {
     const line = document.createElement("div");
     line.className = "reverse-row";
-    const candidates = row.matches.length
+    const candidates = row.construction
+      ? `<span class="candidate">${escapeHtml(row.construction.char || row.construction.description)} · 作字</span>`
+      : row.matches.length
       ? row.matches
         .map(
           (item) =>
@@ -819,17 +1033,28 @@ function renderDecode(rows) {
   }
 
   els.reverseOutput.append(fragment);
-  const decoded = decodedEntries.map((entry) => entry.char).join("");
+  const asText = (entry) => entry.fallback || entry.char;
+  const decoded = decodedEntries.map(asText).join("");
+  const addressText = getDecodedEntries(address).map(asText).join("");
+  const addressLine = addressText ? `名址：${addressText}` : "";
+  renderConstructionOutput(addressLine, notes);
+  setPaperRemarks([addressLine, notes.length && "作字备注",
+    ...notes.map((note) => [note.raw, note.message || note.description, note.char || note.structure].filter(Boolean).join("  "))].filter(Boolean));
+  state.completeTelegram = "";
+  els.copyComplete.hidden = true;
+  els.copyNotes.hidden = true;
+  els.copyCodes.classList.add("primary");
   state.plainCodes = rows.map((row) => row.code).join(" ");
-  state.plainText = decoded;
-  els.codeOutput.innerHTML = decodedEntries.length ? renderMarkedText(decodedEntries) : "等待输入";
+  state.plainText = decoded || addressText || notes.map((note) => note.char || note.description).join("\n");
+  els.codeOutput.innerHTML = decodedEntries.length ? renderMarkedText(decodedEntries)
+    : address.length || notes.length ? "" : "等待输入";
   renderPaper(decodedEntries);
-  els.summary.textContent = rows.length ? `译出 ${rows.length} 组电码` : "未识别四位电码";
-  setGlobalAlert(
-    missingRows.length
-      ? `有 ${missingRows.length} 个电码无法转换：${missingRows.map((row) => row.code).join(" ")}`
-      : "",
-  );
+  const count = rows.length + address.length;
+  els.summary.textContent = count ? `译出 ${count} 组电码` : "未识别四位电码";
+  if (notes.length) els.summary.textContent = `解析 ${notes.length} 条作字备注`;
+  if (!rows.length && !address.length && !notes.length && !issues.length) els.summary.textContent = "等待输入";
+  setGlobalAlert([...issues,
+    missingRows.length && `无法转换的电码：${missingRows.map((row) => row.code).join(" ")}`].filter(Boolean).join("。"));
 }
 
 function renderPaper(entries) {
@@ -862,55 +1087,79 @@ function renderPaper(entries) {
 
 async function refresh() {
   const refreshVersion = ++state.refreshVersion;
-  if (!state.db) {
-    return;
-  }
-  let text = "";
+  if (!state.db) return;
+  els.copyCodes.disabled = true;
+  els.copyComplete.disabled = true;
+  els.copyNotes.disabled = true;
+  els.exportImage.disabled = true;
+  let issue = "";
   try {
-    text = await normalizeInputText(els.sourceText.value);
-  } catch (error) {
-    if (refreshVersion !== state.refreshVersion) {
-      return;
+    const encode = state.mode === "encode";
+    const [text, address] = await Promise.all([
+      normalizeInputText(els.sourceText.value),
+      normalizeInputText(els.addressText.value),
+    ]);
+    if (refreshVersion !== state.refreshVersion) return;
+    const telegram = encode ? null : splitTelegram(text, address, els.constructionNotes.value);
+    const entries = encode ? encodeText(text) : [];
+    const addressEntries = encode ? encodeText(address) : [];
+    const needsIndex = telegram?.notes.length || (encode && (state.encodeChoices.size
+      || [entries, addressEntries].some((list) => list.some((entry) =>
+        entry.missing && /^\p{Unified_Ideograph}$/u.test(entry.char)))));
+    if (needsIndex) {
+      try {
+        await loadConstructionIndex();
+      } catch (error) {
+        issue = `字形资料加载失败：${error.message}`;
+      }
+      if (refreshVersion !== state.refreshVersion) return;
     }
-    setGlobalAlert(`简繁转换加载失败：${error.message}`);
-    return;
-  }
-  if (refreshVersion !== state.refreshVersion) {
-    return;
-  }
-  if (!text.trim()) {
+    if (encode) {
+      assignConstructions(entries, "text");
+      assignConstructions(addressEntries, "address");
+      state.entries = entries;
+      renderEncode(entries, addressEntries, issue);
+    } else {
+      const result = decodeWithConstructions(telegram);
+      state.entries = result.text;
+      renderDecode(result.text, result.address, result.notes, [issue, ...telegram.errors].filter(Boolean));
+    }
+  } catch (error) {
+    if (refreshVersion !== state.refreshVersion) return;
     state.entries = [];
     state.plainCodes = "";
     state.plainText = "";
-    els.codeOutput.innerHTML = "";
-    els.reverseOutput.innerHTML = "";
-    els.reverseOutput.classList.remove("is-hidden");
-    setGlobalAlert("");
+    state.completeTelegram = "";
+    renderConstructionOutput("", []);
+    els.copyNotes.hidden = true;
+    els.copyComplete.hidden = true;
+    setPaperRemarks([]);
     renderPaper([]);
-    els.summary.textContent = "等待输入";
-    return;
-  }
-
-  if (state.mode === "encode") {
-    state.entries = encodeText(text);
-    renderEncode(state.entries);
-  } else {
-    const rows = decodeCodes(text);
-    state.entries = rows;
-    renderDecode(rows);
+    els.codeOutput.textContent = "";
+    els.reverseOutput.replaceChildren();
+    els.summary.textContent = "处理失败";
+    setGlobalAlert(error.message);
+  } finally {
+    if (refreshVersion === state.refreshVersion) {
+      els.copyCodes.disabled = false;
+      els.copyNotes.disabled = false;
+      els.exportImage.disabled = false;
+    }
   }
 }
 
-async function copyPlainCodes() {
-  const value = state.mode === "encode" ? state.plainCodes : state.plainText;
-  if (!value) {
-    return;
+async function copyResult(button, value) {
+  if (!value) return;
+  try {
+    await navigator.clipboard.writeText(value);
+    const label = button.textContent;
+    button.textContent = "已复制";
+    window.setTimeout(() => {
+      if (button.textContent === "已复制") button.textContent = label;
+    }, 1200);
+  } catch {
+    setGlobalAlert("无法访问剪贴板，请从结果区手动复制。");
   }
-  await navigator.clipboard.writeText(value);
-  els.copyCodes.textContent = "已复制";
-  window.setTimeout(() => {
-    els.copyCodes.textContent = state.mode === "encode" ? "复制纯码" : "复制译文";
-  }, 1200);
 }
 
 async function pasteFromClipboard() {
@@ -922,6 +1171,7 @@ async function pasteFromClipboard() {
     const text = await navigator.clipboard.readText();
     if (text == null) return;
     els.sourceText.value = text;
+    clearConstructionChoices("text");
     refresh();
     const original = els.pasteClipboard.textContent;
     els.pasteClipboard.textContent = "已粘贴";
@@ -952,13 +1202,27 @@ function drawExportCanvas() {
   const rowHeight = codeHeight + cell;
   const rows = Math.max(2, Math.ceil(paperEntries.length / columns));
   const gridHeight = rows * rowHeight;
-  const footerTop = startY + gridHeight + 44;
-  const height = footerTop + 96;
   const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
   const ctx = canvas.getContext("2d");
   const serif = getCanvasSerifFamily();
+  ctx.font = `22px ${serif}`;
+  const remarks = state.paperRemarks.flatMap((line) => {
+    const wrapped = [];
+    let part = "";
+    for (const char of line) {
+      if (ctx.measureText(part + char).width > width - startX * 2) {
+        wrapped.push(part);
+        part = "";
+      }
+      part += char;
+    }
+    if (part) wrapped.push(part);
+    return wrapped;
+  });
+  const footerTop = startY + gridHeight + 44 + remarks.length * 32;
+  const height = footerTop + 96;
+  canvas.width = width;
+  canvas.height = height;
 
   ctx.fillStyle = "#fbf1df";
   ctx.fillRect(0, 0, width, height);
@@ -1066,9 +1330,12 @@ function drawExportCanvas() {
     );
   }
 
+  ctx.textAlign = "start";
+  ctx.fillStyle = "#241b17";
+  ctx.font = `22px ${serif}`;
+  remarks.forEach((line, index) => ctx.fillText(line, startX, startY + gridHeight + 32 * (index + 1)));
   ctx.fillStyle = "#b2211f";
   ctx.font = `700 24px ${serif}`;
-  ctx.textAlign = "start";
   ctx.fillText("译电员：识盈", 72, footerTop);
   ctx.textAlign = "right";
   ctx.fillText(todayLabel(), width - 72, footerTop);
@@ -1122,16 +1389,119 @@ async function exportImage() {
   });
 }
 
+function addConstructionStep(operation = "1", char = "") {
+  const row = document.createElement("div");
+  row.className = "construction-step";
+  const select = document.createElement("select");
+  select.setAttribute("aria-label", "作字操作");
+  for (const [code, label] of Object.entries(operations).sort(([a], [b]) => (Number(a) || 10) - (Number(b) || 10))) {
+    select.add(new Option(label, code));
+  }
+  select.value = operation;
+  const input = document.createElement("input");
+  input.setAttribute("aria-label", "部件字");
+  input.placeholder = "部件字";
+  input.value = char;
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.textContent = "删除";
+  remove.addEventListener("click", () => row.remove());
+  row.append(select, input, remove);
+  els.constructionSteps.append(row);
+}
+
+function chooseConstruction(key, choice) {
+  state.encodeChoices.set(key, choice);
+  els.constructionDialog.close();
+  refresh();
+}
+
+async function openConstruction(entry) {
+  if (els.constructionDialog.open) return;
+  els.constructionForm.dataset.entryKey = entry.constructionKey;
+  els.constructionTitle.textContent = `「${entry.char}」的作字方案`;
+  els.constructionChoices.textContent = "正在加载字形资料…";
+  els.constructionError.textContent = "";
+  const manual = state.encodeChoices.get(entry.constructionKey)?.manual;
+  els.manualConstruction.open = Boolean(manual);
+  els.constructionBase.value = manual?.base ?? "";
+  els.constructionSteps.replaceChildren();
+  const steps = manual?.steps ?? [{ operation: "1", char: "" }];
+  for (const step of steps) addConstructionStep(step.operation, step.char);
+  els.constructionDialog.showModal();
+  try {
+    await loadConstructionIndex();
+  } catch (error) {
+    els.constructionError.textContent = `字形资料加载失败：${error.message}`;
+  }
+  if (!els.constructionDialog.open || els.constructionForm.dataset.entryKey !== entry.constructionKey) return;
+  const candidates = getConstructions(entry.char);
+  els.constructionChoices.replaceChildren();
+  if (!candidates.length) els.constructionChoices.textContent = "未找到可自动回译的方案，可手动填写。";
+  for (const candidate of candidates) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "construction-choice";
+    const active = candidate.key === entry.construction?.key;
+    button.setAttribute("aria-pressed", String(active));
+    button.textContent = [
+      `${candidate.description}${active ? " · 当前方案" : ""}${candidate.count > 1 ? ` · 回译有 ${candidate.count} 个候选` : ""}`,
+      formatNote({ ...candidate, section: entry.section, index: entry.index }, els.constructionFormat.value),
+    ].join("\n");
+    button.addEventListener("click", () => chooseConstruction(entry.constructionKey, { key: candidate.key }));
+    els.constructionChoices.append(button);
+  }
+  if (pickCode(state.db.forward[entry.char], els.strategy.value).code) {
+    const ordinary = document.createElement("button");
+    ordinary.type = "button";
+    ordinary.textContent = "使用普通电码";
+    ordinary.addEventListener("click", () => chooseConstruction(entry.constructionKey, { plain: true }));
+    els.constructionChoices.append(ordinary);
+  }
+}
+
+function saveManualConstruction() {
+  const steps = [...els.constructionSteps.children].map((row) => ({
+    operation: row.querySelector("select").value,
+    char: row.querySelector("input").value.trim(),
+  }));
+  const manual = { base: els.constructionBase.value.trim(), steps };
+  try {
+    if (!steps.length) throw new Error("请添加至少一步作字操作");
+    manualNote(manual);
+    chooseConstruction(els.constructionForm.dataset.entryKey, { manual });
+  } catch (error) {
+    els.constructionError.textContent = error.message;
+  }
+}
+
 function setMode(mode) {
+  if (state.mode !== mode) {
+    state.addressByMode[state.mode] = els.addressText.value;
+    els.addressText.value = state.addressByMode[mode];
+    if (state.mode === "decode") state.decodeRemarks = els.constructionNotes.value;
+    els.constructionNotes.value = mode === "decode" ? state.decodeRemarks : "";
+  }
   state.mode = mode;
+  els.constructionFormatField.hidden = mode !== "encode";
+  els.constructionNoteField.hidden = mode !== "decode";
+  els.copyComplete.hidden = true;
+  els.copyNotes.hidden = true;
   els.tabs.forEach((tab) => {
     tab.classList.toggle("is-active", tab.dataset.mode === mode);
   });
   renderCorpusOptions();
   els.sourceText.placeholder =
-    mode === "encode" ? "输入中文，例如：一丁七万" : "输入四位电码，例如：0001 0002 0003";
+    mode === "encode" ? "输入中文，例如：一丁七万" : "输入四位电码、完整报文或作字备注";
   els.copyCodes.textContent = mode === "encode" ? "复制纯码" : "复制译文";
   refresh();
+}
+
+function clearConstructionChoices(section) {
+  for (const key of state.encodeChoices.keys()) {
+    if (key.startsWith(section + ":")) state.encodeChoices.delete(key);
+  }
+  state.decodeChoices.clear();
 }
 
 function bindEvents() {
@@ -1142,8 +1512,25 @@ function bindEvents() {
   els.corpusSelect?.addEventListener("change", loadSelectedCorpus);
   els.sourceText.addEventListener("input", () => {
     resetCorpusSelection();
+    clearConstructionChoices("text");
     refresh();
   });
+  els.addressText.addEventListener("input", () => {
+    clearConstructionChoices("address");
+    refresh();
+  });
+  els.constructionNotes.addEventListener("input", () => {
+    state.decodeChoices.clear();
+    refresh();
+  });
+  els.constructionFormat.addEventListener("change", refresh);
+  els.constructionForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (els.manualConstruction.open) saveManualConstruction();
+  });
+  els.addConstructionStep.addEventListener("click", () => addConstructionStep());
+  els.saveConstruction.addEventListener("click", saveManualConstruction);
+  els.closeConstruction.addEventListener("click", () => els.constructionDialog.close());
   els.strategy.addEventListener("change", refresh);
   els.hanConversionToggle.addEventListener("click", cycleHanConversion);
   els.normalizeWidthToggle.addEventListener("click", cycleNormalizeWidth);
@@ -1152,13 +1539,22 @@ function bindEvents() {
     syncVariantAnnotationIcon();
     refresh();
   });
-  els.copyCodes.addEventListener("click", copyPlainCodes);
+  els.copyCodes.addEventListener("click", () => copyResult(els.copyCodes,
+    state.mode === "encode" ? state.plainCodes : state.plainText));
+  els.copyComplete.addEventListener("click", () => copyResult(els.copyComplete, state.completeTelegram));
+  els.copyNotes.addEventListener("click", () => copyResult(els.copyNotes, els.copyNotes.dataset.notes));
   if (els.pasteClipboard) {
     els.pasteClipboard.addEventListener("click", pasteFromClipboard);
   }
   els.exportImage.addEventListener("click", exportImage);
   els.clearAll.addEventListener("click", () => {
     els.sourceText.value = "";
+    els.addressText.value = "";
+    els.constructionNotes.value = "";
+    state.addressByMode = { encode: "", decode: "" };
+    state.decodeRemarks = "";
+    state.encodeChoices.clear();
+    state.decodeChoices.clear();
     resetCorpusSelection();
     refresh();
   });

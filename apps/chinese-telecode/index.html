@@ -40,6 +40,22 @@
           </div>
           <textarea id="sourceText" spellcheck="false" placeholder="输入中文，或切换到电码译字后输入 0001 0002 0003"></textarea>
 
+          <details class="construction-inputs">
+            <summary>名址与作字设置</summary>
+            <label for="addressText">收报人名址（可选，不含特别业务标识）</label>
+            <textarea id="addressText" spellcheck="false" rows="2"></textarea>
+            <label id="constructionFormatField">作字备注格式
+              <select id="constructionFormat">
+                <option value="domestic">国内</option>
+                <option value="international">国际／港澳</option>
+              </select>
+            </label>
+            <div id="constructionNoteField" hidden>
+              <label for="constructionNotes">作字备注（可选，每条一行）</label>
+              <textarea id="constructionNotes" spellcheck="false" rows="2" placeholder="TW3 5139 91626 41353"></textarea>
+            </div>
+          </details>
+
           <div class="controls">
             <select id="strategy">
               <option value="mainland-first">83 码优先，TW 码补位</option>
@@ -88,6 +104,8 @@
           <div class="actions">
             <button id="pasteClipboard" type="button">一键粘贴</button>
             <button id="copyCodes" class="primary" type="button">复制纯码</button>
+            <button id="copyComplete" class="primary" type="button" hidden>复制完整报文</button>
+            <button id="copyNotes" type="button" hidden>复制备注</button>
             <button id="exportImage" type="button">导出报文纸</button>
             <button id="clearAll" type="button">清空</button>
           </div>
@@ -101,6 +119,7 @@
           <div class="alert is-hidden" id="globalAlert" role="status"></div>
           <div class="code-output" id="codeOutput" aria-live="polite"></div>
           <div class="reverse-output" id="reverseOutput"></div>
+          <section id="constructionOutput" class="construction-output" aria-label="作字结果" hidden></section>
         </section>
       </div>
 
@@ -111,6 +130,7 @@
         </div>
         <div class="quote-line">迅速 准确 保密 熟练</div>
         <div class="paper-grid" id="paperGrid"></div>
+        <pre class="paper-remarks" id="paperRemarks" hidden></pre>
         <div class="paper-foot">
           <span>译电员：识盈</span>
           <span id="paperDate"></span>
@@ -118,6 +138,21 @@
       </section>
     </section>
   </main>
+  <dialog id="constructionDialog" class="construction-dialog">
+    <form id="constructionForm">
+      <h2 id="constructionTitle">作字</h2>
+      <div id="constructionChoices"></div>
+      <details id="manualConstruction">
+        <summary>手动填写</summary>
+        <label>底字 <input id="constructionBase" spellcheck="false" /></label>
+        <div id="constructionSteps"></div>
+        <button id="addConstructionStep" type="button">添加一步</button>
+        <button id="saveConstruction" type="button">应用手动作字</button>
+      </details>
+      <p id="constructionError" role="status"></p>
+      <button id="closeConstruction" type="button">关闭</button>
+    </form>
+  </dialog>
   <!-- SITE_FOOTER -->
   <div class="quick-jumps" id="quickJumps" aria-label="快速跳转">
     <button class="jump-button" id="backToTop" type="button" aria-label="回到顶端">顶</button>

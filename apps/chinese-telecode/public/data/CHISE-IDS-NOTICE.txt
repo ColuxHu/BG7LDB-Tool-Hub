@@ -1,0 +1,13 @@
+character-structures.json is derived from the CHISE-IDS project.
+The data is available under the GNU General Public License, version 2 or
+(at your option) any later version. See CHISE-IDS-COPYING.txt.
+
+Exact upstream source (IDS-UCS-Basic.txt and IDS-UCS-Ext-*.txt):
+https://github.com/chise/ids/tree/705448fa48702f98de8a23bd69349028270c9814
+
+The project acknowledges support from the Information-technology Promotion
+Agency, Japan. Some IDS-UCS data is derived and expanded from the CDP database
+developed by C.C. Hsieh and his team at Academia Sinica, Taipei, Taiwan.
+
+Local conversion script: apps/chinese-telecode/scripts/build-character-structures.mjs
+The script extracts the encoded Han characters and parseable structures into JSON.

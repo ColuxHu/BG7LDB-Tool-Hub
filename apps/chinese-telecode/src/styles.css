@@ -809,3 +809,134 @@ h2 {
     width: 100%;
   }
 }
+.construction-inputs,
+.construction-output {
+  margin-block: 12px;
+}
+
+.construction-inputs summary,
+.construction-dialog summary {
+  cursor: pointer;
+  color: var(--red);
+}
+
+.construction-inputs label,
+.construction-dialog label {
+  display: block;
+  margin-block: 8px 4px;
+}
+
+.construction-inputs label[hidden] {
+  display: none;
+}
+
+.construction-inputs textarea {
+  min-height: 68px;
+  padding: 7px 10px;
+}
+
+.construction-group-heading {
+  flex: 0 0 100%;
+  margin-block: 4px;
+  font-weight: 700;
+}
+
+.code-chip .char.construction-trigger {
+  min-height: 0;
+  border-radius: 0;
+  color: inherit;
+  padding: 0;
+}
+
+.construction-chip-button {
+  grid-column: 1 / -1;
+  min-height: 28px;
+  padding-inline: 5px;
+  font-size: 13px;
+  line-height: 1.2;
+}
+
+.construction-output {
+  border-top: 1px solid var(--line);
+  max-height: 260px;
+  overflow: auto;
+}
+
+.construction-result {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding-block: 8px;
+  overflow-wrap: anywhere;
+}
+
+.construction-result select {
+  padding-inline: 5px;
+}
+
+.paper-remarks {
+  margin-block: 12px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.construction-dialog {
+  width: min(540px, calc(100% - 32px));
+  max-height: 85vh;
+  max-height: 85dvh;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 20px;
+  color: var(--ink);
+  background: #fbf1df;
+}
+
+.construction-dialog::backdrop {
+  background: rgb(36 27 23 / 45%);
+}
+
+.construction-dialog h2 {
+  margin-top: 0;
+}
+
+.construction-dialog button {
+  min-height: 34px;
+  font-size: 15px;
+  line-height: 1.35;
+}
+
+.construction-choice {
+  display: block;
+  width: 100%;
+  padding: 7px 10px;
+  margin-bottom: 6px;
+  text-align: left;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.construction-choice[aria-pressed="true"] {
+  border-color: var(--red);
+  color: var(--red);
+}
+
+.construction-dialog details {
+  margin-block: 12px;
+}
+
+.construction-dialog input {
+  width: 5em;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font: inherit;
+}
+
+.construction-step {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  margin-block: 6px;
+}

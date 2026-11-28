@@ -11,6 +11,8 @@ BG7LDB web tools monorepo. This repository keeps every independently deployable 
 | Table Tennis Doubles | `@bg7ldb/table-tennis-doubles` | `apps/table-tennis-doubles` | Static PWA |
 | Chinese Telecode | `@bg7ldb/chinese-telecode` | `apps/chinese-telecode` | Vite app |
 
+Chinese Telecode supports automatic character construction for characters missing from the codebook. It can encode and decode domestic and international construction notes, copy complete telegrams, and include notes in PNG exports. [Chinese Telecode usage](apps/chinese-telecode/README.md#作字)
+
 ## Repository Layout
 
 ```text
