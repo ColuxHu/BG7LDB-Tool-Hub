@@ -81,29 +81,53 @@ The deployable output is written to `dist/site/`. The `tool-hub` app becomes the
 
 ## Server Deployment
 
-On the server, clone the repository once and configure the Nginx site root to the generated `dist/site/` directory:
+### First-time setup
 
-```text
-/path/to/BG7LDB-Tool-Hub/dist/site
-```
+The server needs a checkout with an `origin` remote, Bash, Git, Node.js 18 or later, npm 9 or later, and `curl`. Configure DNS and HTTPS for the tool subdomain in Nginx. Use the checkout's `dist/site/` as the Nginx document root, or use an existing dedicated document root for the tool site.
 
-Then update and rebuild with one command:
+From the server checkout, switch to `main`, pull the version that includes the deploy command, and create `.env` if it is missing.
 
 ```bash
-./scripts/deploy.sh
+git switch main
+git pull --ff-only origin main
+test -f .env || cp .env.example .env
 ```
 
-If your Nginx panel requires copying files into a separate web root, use:
+Edit `.env` on the server and replace the example hostname with the site's HTTPS origin. Keep this file on the server. Git ignores it.
+
+```dotenv
+DEPLOY_URL=https://tools.example.com
+```
+
+When Nginx serves a separate document root, also set `DEPLOY_COPY_TO` to its absolute path and install `rsync` on the server. The deployment sync replaces the contents of that directory, including deleting files absent from the build, so use a directory dedicated to this site.
+
+### Publish and update
+
+Push your changes to `main`, then run this command from the server checkout for both the first release and subsequent updates.
 
 ```bash
-./scripts/deploy.sh --copy-to /www/wwwroot/tools.bg7ldb.top
+npm run deploy
 ```
 
-If you also want the script to test and reload Nginx:
+The command pulls the latest `main`, installs dependencies with `npm ci`, and builds `dist/site/`. If `DEPLOY_COPY_TO` is set, it syncs the build to that directory. It then compares the homepage and each tool page served over HTTPS with the corresponding built HTML. A successful run ends with `Deploy complete.`
+
+For routine content updates, Nginx serves the new files with its existing configuration. After changing the Nginx configuration on a systemd server, you can test and reload it during deployment.
 
 ```bash
-./scripts/deploy.sh --reload-nginx
+npm run deploy -- --reload-nginx
 ```
+
+To override the copy destination for one deployment, pass `--copy-to`.
+
+```bash
+npm run deploy -- --copy-to /path/to/dedicated/tool-site-root
+```
+
+### Troubleshooting
+
+- If `DEPLOY_URL` is missing, check that `.env` is in the server checkout root and contains the site's HTTPS origin.
+- If the checkout has local tracked edits, inspect them with `git status` before retrying the deployment.
+- If an online page fails verification, the files have already been published. Check that Nginx is serving the intended directory and that any reverse proxy cache is serving fresh HTML, then rerun `npm run deploy`.
 
 ## Maintenance Workflow
 
@@ -158,10 +182,10 @@ git push
 
 ```bash
 cd /opt/BG7LDB-Tool-Hub
-./scripts/deploy.sh --skip-install
+npm run deploy
 ```
 
-Use `./scripts/deploy.sh` without `--skip-install` when dependencies changed.
+If dependencies are already installed and the lockfile is unchanged, `npm run deploy -- --skip-install` skips `npm ci`.
 
 ### Add a New App
 
@@ -243,7 +267,7 @@ On the server:
 
 ```bash
 cd /opt/BG7LDB-Tool-Hub
-./scripts/deploy.sh
+npm run deploy
 ```
 
 The deploy script updates Git, installs dependencies, builds `dist/site`, and preserves the `dist/site` directory itself so Docker bind mounts stay valid.

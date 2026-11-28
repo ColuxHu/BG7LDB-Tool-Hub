@@ -11,12 +11,13 @@ Options:
   --copy-to <path>      Copy dist/site/ to another web root after build
   --reload-nginx        Run nginx config test and reload nginx after deploy
   --skip-install        Skip npm ci
+  --verify              Verify the published pages at the locally configured DEPLOY_URL
   -h, --help            Show this help
 
 Examples:
   ./scripts/deploy.sh
   ./scripts/deploy.sh --reload-nginx
-  ./scripts/deploy.sh --copy-to /www/wwwroot/tools.bg7ldb.top --reload-nginx
+  npm run deploy
 EOF
 }
 
@@ -24,6 +25,7 @@ BRANCH="${DEPLOY_BRANCH:-main}"
 COPY_TO="${DEPLOY_COPY_TO:-}"
 RELOAD_NGINX="${DEPLOY_RELOAD_NGINX:-0}"
 SKIP_INSTALL=0
+VERIFY=0
 GENERATED_FILES=(
   "apps/chinese-telecode/public/corpora/manifest.json"
 )
@@ -44,6 +46,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --skip-install)
       SKIP_INSTALL=1
+      shift
+      ;;
+    --verify)
+      VERIFY=1
       shift
       ;;
     -h|--help)
@@ -75,9 +81,43 @@ restore_generated_files() {
   done
 }
 
+read_deploy_value() {
+  node --input-type=module -e '
+    import { loadSiteEnv } from "./scripts/site-footer.mjs";
+    const env = await loadSiteEnv();
+    process.stdout.write(env[process.argv[1]] ?? "");
+  ' "$1"
+}
+
+verify_page() {
+  local file="$1" route="$2"
+  echo "Verifying ${route}"
+  if ! curl --fail --silent --show-error --compressed --max-time 20 \
+    --proto '=http,https' --header 'Cache-Control: no-cache' \
+    -- "${VERIFY_URL%/}${route}" | cmp -s "${file}" -; then
+    echo "Verification failed for ${route}: the server did not return the expected HTML." >&2
+    return 1
+  fi
+}
+
 if [[ ! -d .git ]]; then
   echo "This script must run inside a git checkout." >&2
   exit 1
+fi
+
+if [[ "${VERIFY}" == "1" ]]; then
+  VERIFY_URL="$(read_deploy_value DEPLOY_URL)"
+  if [[ -z "${VERIFY_URL}" ]]; then
+    echo "Set DEPLOY_URL in the server's .env file or environment before deploying." >&2
+    exit 1
+  fi
+  if ! command -v curl >/dev/null 2>&1; then
+    echo "curl is required for deployment verification." >&2
+    exit 1
+  fi
+  if [[ -z "${COPY_TO}" ]]; then
+    COPY_TO="$(read_deploy_value DEPLOY_COPY_TO)"
+  fi
 fi
 
 restore_generated_files
@@ -121,6 +161,15 @@ fi
 if [[ "${RELOAD_NGINX}" == "1" ]]; then
   run sudo nginx -t
   run sudo systemctl reload nginx
+fi
+
+if [[ "${VERIFY}" == "1" ]]; then
+  verify_page "${SITE_DIR}/index.html" "/"
+  for index in "${SITE_DIR}"/*/index.html; do
+    [[ -f "${index}" ]] || continue
+    route="${index#"${SITE_DIR}/"}"
+    verify_page "${index}" "/${route%index.html}"
+  done
 fi
 
 echo "Deploy complete."
