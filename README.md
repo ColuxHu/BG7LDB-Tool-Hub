@@ -83,11 +83,9 @@ The deployable output is written to `dist/site/`. The `tool-hub` app becomes the
 
 ## Server Deployment
 
-### First-time setup
+### One-time setup or migration (Linux / Nginx)
 
-The server needs a checkout with an `origin` remote, Bash, Git, Node.js 18 or later, npm 9 or later, and `curl`. Configure DNS and HTTPS for the tool subdomain in Nginx. Use the checkout's `dist/site/` as the Nginx document root, or use an existing dedicated document root for the tool site.
-
-From the server checkout, switch to `main`, pull the version that includes the deploy command, and create `.env` if it is missing.
+The deployment host needs GNU coreutils, Bash, Git, `flock` (util-linux), `curl`, Node.js 18+ and npm 9+. From the server checkout, pull the version with managed releases first:
 
 ```bash
 git switch main
@@ -95,41 +93,24 @@ git pull --ff-only origin main
 test -f .env || cp .env.example .env
 ```
 
-Edit `.env` on the server and replace the example hostname with the site's HTTPS origin. Keep this file on the server. Git ignores it.
+Set `DEPLOY_URL` in the server's ignored `.env` to the actual HTTPS base URL (including a mount path if applicable). `DEPLOY_COPY_TO` is no longer used; remove it to avoid confusion. The script does not modify or delete the old web root.
 
-```dotenv
-DEPLOY_URL=https://tools.example.com
-```
+1. Run `npm run deploy -- --prepare`. This builds and validates the first managed release without changing the old web root or contacting the live site for verification.
+2. Change only this site's Nginx document root to the prepared path printed by the command, for example `/opt/BG7LDB-Tool-Hub/dist/deploy/current`. Use the `current` path, not the resolved release directory. Keep the same URL routing and HTTPS settings. Nginx must be able to traverse the release directories and follow their symlinks; turn off `open_file_cache` for this site if it is inherited from a parent configuration.
+3. Run `sudo nginx -t && sudo systemctl reload nginx`, then `npm run deploy -- --check`. If the site does not match, restore the old Nginx root and reload. Keep the old files until the new root is verified. Afterward you may archive or remove an old dedicated copy once you confirm no site or container uses it; this is not done automatically.
 
-When Nginx serves a separate document root, also set `DEPLOY_COPY_TO` to its absolute path and install `rsync` on the server. The deployment sync replaces the contents of that directory, including deleting files absent from the build, so use a directory dedicated to this site.
-
-### Publish and update
-
-Push your changes to `main`, then run this command from the server checkout for both the first release and subsequent updates.
+### Daily publish and rollback
 
 ```bash
 npm run deploy
+npm run deploy -- --rollback
 ```
 
-The command pulls the latest `main`, installs dependencies with `npm ci`, and builds `dist/site/`. If `DEPLOY_COPY_TO` is set, it syncs the build to that directory. It then compares the homepage and each tool page served over HTTPS with the corresponding built HTML. A successful run ends with `Deploy complete.`
+A normal deploy pulls the selected branch, runs `npm ci`, builds to a fresh directory, and checks every app's HTML and referenced scripts/stylesheets. It then switches one symlink atomically, verifies the live homepage and tool pages against the new build, and restores the previous live target if verification fails. Nginx does not need a reload for normal releases. If using a cache or CDN, ensure verification requests can reach fresh HTML.
 
-For routine content updates, Nginx serves the new files with its existing configuration. After changing the Nginx configuration on a systemd server, you can test and reload it during deployment.
+Only the current and previous managed static releases are kept after success. Build-time disk use temporarily includes the candidate. After the first successful managed update, `--rollback` can switch to the previous managed version without Git or a rebuild; a failed rollback verification leaves the prior live version selected. The one-time migration fallback is instead to restore the old Nginx root.
 
-```bash
-npm run deploy -- --reload-nginx
-```
-
-To override the copy destination for one deployment, pass `--copy-to`.
-
-```bash
-npm run deploy -- --copy-to /path/to/dedicated/tool-site-root
-```
-
-### Troubleshooting
-
-- If `DEPLOY_URL` is missing, check that `.env` is in the server checkout root and contains the site's HTTPS origin.
-- If the checkout has local tracked edits, inspect them with `git status` before retrying the deployment.
-- If an online page fails verification, the files have already been published. Check that Nginx is serving the intended directory and that any reverse proxy cache is serving fresh HTML, then rerun `npm run deploy`.
+The regular `npm run build:site` build still writes to `dist/site`, including for Docker bind mounts. The managed deploy command is for Nginx using the `current` path above.
 
 ## Maintenance Workflow
 
@@ -272,7 +253,7 @@ cd /opt/BG7LDB-Tool-Hub
 npm run deploy
 ```
 
-The deploy script updates Git, installs dependencies, builds `dist/site`, and preserves the `dist/site` directory itself so Docker bind mounts stay valid.
+On a server configured for managed Nginx releases, deployment builds separately from `dist/site` and verifies the new release before retaining it.
 
 ## Private Site Footer
 

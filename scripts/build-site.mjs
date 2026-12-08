@@ -3,7 +3,8 @@ import { resolve } from "node:path";
 
 const repoRoot = resolve(".");
 const appsRoot = resolve(repoRoot, "apps");
-const siteRoot = resolve(repoRoot, "dist", "site");
+const stage = process.env.SITE_BUILD_DIR;
+const siteRoot = stage ? resolve(stage) : resolve(repoRoot, "dist", "site");
 
 async function pathExists(path) {
   try {
@@ -18,7 +19,11 @@ const entries = await readdir(appsRoot, { withFileTypes: true });
 
 await mkdir(siteRoot, { recursive: true });
 
-for (const entry of await readdir(siteRoot, { withFileTypes: true })) {
+const existing = await readdir(siteRoot, { withFileTypes: true });
+if (stage && existing.length) {
+  throw new Error("The deployment staging directory must be empty.");
+}
+for (const entry of existing) {
   await rm(resolve(siteRoot, entry.name), { recursive: true, force: true });
 }
 
@@ -45,4 +50,4 @@ for (const entry of entries) {
 }
 
 console.log(`Built deployable site at ${siteRoot}`);
-console.log("The site root directory was preserved for Docker bind mounts.");
+if (!stage) console.log("The site root directory was preserved for Docker bind mounts.");
